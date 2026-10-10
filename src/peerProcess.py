@@ -1,9 +1,26 @@
 import sys
+from socket import *
 
 def peerProcess(peerId):
     print(peerId)
 
+    firstPeer = False
+    lastPeer = False
+
     with open("PeerInfo.cfg", "r") as f:
+        numLines = len(f.readlines())
+        f.seek(0)
+
+        for i, line in enumerate(f):
+            if (line.startswith(str(peerId)) and i == 0):
+                firstPeer = True
+                lastPeer = False
+            elif (line.startswith(str(peerId)) and i == numLines - 1):
+                firstPeer = False
+                lastPeer = True
+        
+        f.seek(0)
+
         for line in f:
             if line.startswith(str(peerId)):
                 parts = line.split()
@@ -25,6 +42,12 @@ def peerProcess(peerId):
                 fileSize = int(line.split()[1])
             elif line.startswith("PieceSize"):
                 pieceSize = int(line.split()[1])
+
+    # serverName = 'localhost'
+    # serverPort = port
+    # clientSocket = socket(AF_INET, SOCK_STREAM)
+    # clientSocket.connect((serverName, serverPort))
+    
 
 
 if __name__ == "__main__":
