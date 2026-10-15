@@ -1,5 +1,6 @@
 import sys
 from socket import *
+import time
 
 handshakeMessage = "P2PFILESHARINGPROJ".encode()
 
@@ -15,7 +16,8 @@ def peerProcess(Id):
         numLines = len(f.readlines())
         f.seek(0)
 
-        for i, line in enumerate(f): # determines if peer is first or last or neither to handle later TCP listen and connect logic
+        # determines if peer is first or last or neither to handle later TCP listen and connect logic
+        for i, line in enumerate(f):
             if (line.startswith(str(Id)) and i == 0):
                 firstPeer = True
                 lastPeer = False
@@ -29,18 +31,21 @@ def peerProcess(Id):
         # if (lastPeer):
         #     print("last")
 
-        for line in f: # knows its own information plus the ones it needs to send a TCP request to
+        # knows its own information plus the ones it needs to send a TCP request to
+        for line in f: 
             if line.startswith(str(Id)):
                 parts = line.split()
                 host = parts[1]
                 port = int(parts[2])
                 hasFile = True if parts[3] == "1" else False
                 break
+
             if not line.startswith(str(Id)): # finding TCP connections to make
                 parts = line.split()
                 connectToTheseFriends.append((parts[0], parts[1], parts[2], parts[3]))
 
-    with open("Common.cfg", "r") as f: # just setting important varaibles for later use
+    # just setting important varaibles for later use
+    with open("Common.cfg", "r") as f:
         for line in f:
             if line.startswith("NumberOfPreferredNeighbors"):
                 numPreferredNeighbors = int(line.split()[1])
@@ -60,7 +65,9 @@ def peerProcess(Id):
     # print(numPieces)
     # print(lastPieceSize)
 
-    if hasFile: # bit field based off of previous information in config files... ended up using a regular array since we just need to store 1s and 0s
+    # bit field based off of previous information in config files... ended up using a regular array since we just need to store 1s and 0s
+    # this might have to switch soon
+    if hasFile:
         bitfield = [1] * numPieces
     else:
         bitfield = [0] * numPieces
@@ -68,6 +75,7 @@ def peerProcess(Id):
     # print(bitfield)
 
     # need to start creating TCP connections
+
     # need a way to store where all my conncetions are: 
     # map(peerId) -> (ip, host)
     # map(ip, host) -> clientSocket 
@@ -88,7 +96,10 @@ def peerProcess(Id):
         serverSocket = socket(AF_INET, SOCK_STREAM)
         serverSocket.bind((host, serverPort))
         serverSocket.listen(1)
-        print("client listening")
+
+        print("host listening") # DEBUGGING TOOL CURRENTLY
+
+
     # client side TCP connections (reaching out)
     if not firstPeer:
         for i in range(len(connectToTheseFriends)):
@@ -98,29 +109,47 @@ def peerProcess(Id):
 
             try: 
                 clientSocket.connect((clientName, int(clientPort)))
+                # starting the handshake here
                 clientSocket.send(fullHandshake)
+
                 message = clientSocket.recv(32)
-                if message[:18] is not handshakeMessage or message[28:] is not connectToTheseFriends[i][0]:
+
+                # print(message[28:])
+                # print(connectToTheseFriends[i][0])
+
+                if message[:18] != handshakeMessage or message[28:].decode() != connectToTheseFriends[i][0]:
                     clientSocket.close()
-                    print("broken connection") # DEBUGGING TOOL CURRENTLY
+                    print(message)
+                    print("client side: broken connection", Id, " and ", message[28:].decode(), "Broken on Handshake") # DEBUGGING TOOL CURRENTLY
                     break
+
+                # keeping track of my peers
                 peerId.append(connectToTheseFriends[i][0])
                 peerSockets[connectToTheseFriends[i][0]] = clientSocket
                 peerIPandPort[connectToTheseFriends[i][0]] = (clientName, clientPort)
             except socket.error: 
+                print("client side: broken connection", Id, " and ", message[28:].decode(), "Broken on Connection") # DEBUGGING TOOL CURRENTLY
                 clientSocket.close()
 
-    # while True:
-    #     connectionSocket, addr = serverSocket.accept()
-    #     sentence = connectionSocket.recv(32)
-    #     handshakeMaybe = sentence[:18]
-    #     if handshakeMaybe is handshakeMessage:
-    #         connectionID = int(sentence[28:])
-    #         peerId.append(connectionId) 
-    #         peerSockets(connectionID) = connectionSocket
-    #         peerIPandPort(connectionID) = addr
-    #     else:
-    #         conectionSocket.close()
+    # connecting to client sockets as a server
+    # handling recv messages from other hosts too
+    # also needs to house the main logic now? 
+    while True:
+        connectionSocket, addr = serverSocket.accept()
+
+        # server receives handshake and needs to verify and then send it own back
+        message = connectionSocket.recv(32)
+        if message[:18] == handshakeMessage:
+            connectionID = int(message[28:])
+            connectionSocket.send(fullHandshake)
+
+            # keeping track of my peers
+            peerId.append(connectionID) 
+            peerSockets[connectionID] = connectionSocket
+            peerIPandPort[connectionID] = addr
+        else:
+            connectionSocket.close()
+            print("server side: connection broken", Id, " and ", message[28:].decode()) # DEBUGGING TOOL CURRENTLY
 
 if __name__ == "__main__":
     peerProcess(int(sys.argv[1]))
