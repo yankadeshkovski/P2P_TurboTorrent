@@ -114,7 +114,7 @@ def peerProcess(Id):
 
                 message = clientSocket.recv(32)
 
-                # print(message[28:])
+                # print(message[28:]) DEBUGGING
                 # print(connectToTheseFriends[i][0])
 
                 if message[:18] != handshakeMessage or message[28:].decode() != connectToTheseFriends[i][0]:
@@ -151,5 +151,47 @@ def peerProcess(Id):
             connectionSocket.close()
             print("server side: connection broken", Id, " and ", message[28:].decode()) # DEBUGGING TOOL CURRENTLY
 
+# takes in type of message and the rawData 
+# returns full message to send
+# (need to create a function that creates rawData for each message)
+    # Each message encoding will be different or at least to some degree. IE. bitfield needs to be turned into a string somehow
+def messageCreator(messageType, rawData) -> str: 
+    match messageType:
+        case "choke":
+            numericType = 0
+        case "unchoke":
+            numericType = 1
+        case "interested":
+            numericType = 2
+        case "not interested":
+            numericType = 3
+        case "have":
+            numericType = 4
+        case "bitfield":
+            numericType = 5
+        case "request":
+            numericType = 6
+        case "price":
+            numericType = 7
+
+    encodedType = str(numericType).encode()
+    encodedMessageLength = str(len(rawData + encodedType)).encode().rjust(4, bytes(1))
+
+    return(encodedMessageLength + encodedType + rawData)
+
+# Parses a message into messageType and the prunedRawData
+# We will still need to convert it back to normal data at some point because it isn't just a string but some sort of data structure
+def messageParser(rawData) -> (int, str):
+    messageLength = rawData[:4]
+    messageType = rawData[4:5]
+    prunedData = rawData[5:]
+
+    return (int(messageType.decode()), prunedData)
+
+
+
 if __name__ == "__main__":
-    peerProcess(int(sys.argv[1]))
+    #peerProcess(int(sys.argv[1]))
+    message = messageCreator("not interested", handshakeMessage)
+    print(message)
+    messageParser(message)
