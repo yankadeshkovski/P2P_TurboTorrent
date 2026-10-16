@@ -1,8 +1,18 @@
 import sys
 from socket import *
 import time
+import threading
 
 handshakeMessage = "P2PFILESHARINGPROJ".encode()
+
+# need a way to store where all my conncetions are: 
+# map(peerId) -> (ip, host)
+# map(ip, host) -> clientSocket 
+# We can get client socket via just map[map[peerId]]
+
+peerId = []
+peerSockets = {}
+peerIPandPort = {}
 
 def peerProcess(Id):
     print(Id)
@@ -67,6 +77,8 @@ def peerProcess(Id):
 
     numPieces = fileSize // pieceSize + 1
     lastPieceSize = fileSize % pieceSize
+
+    largestSize = max(5 + ((numPieces+7)//8), 5 + pieceSize)
     # print(numPieces)
     # print(lastPieceSize)
 
@@ -87,15 +99,6 @@ def peerProcess(Id):
     # print(bitfield)
 
     # need to start creating TCP connections
-
-    # need a way to store where all my conncetions are: 
-    # map(peerId) -> (ip, host)
-    # map(ip, host) -> clientSocket 
-    # We can get client socket via just map[map[peerId]]
-
-    peerId = []
-    peerSockets = {}
-    peerIPandPort = {}
 
     fullHandshake = handshakeMessage + bytes(10) + str(Id).encode().rjust(4, bytes(1))
     # print(len(bytes(1)))
@@ -126,7 +129,7 @@ def peerProcess(Id):
 
                 message = clientSocket.recv(32)
 
-                # print(message[28:]) DEBUGGING
+                # print(message[28:])
                 # print(connectToTheseFriends[i][0])
 
                 if message[:18] != handshakeMessage or message[28:].decode() != connectToTheseFriends[i][0]:
@@ -139,6 +142,8 @@ def peerProcess(Id):
                 peerId.append(connectToTheseFriends[i][0])
                 peerSockets[connectToTheseFriends[i][0]] = clientSocket
                 peerIPandPort[connectToTheseFriends[i][0]] = (clientName, clientPort)
+
+                clientSocket.send(bitFieldCreator(bitfield, numPieces))
             except socket.error: 
                 print("client side: broken connection", Id, " and ", message[28:].decode(), "Broken on Connection") # DEBUGGING TOOL CURRENTLY
                 clientSocket.close()
@@ -149,19 +154,23 @@ def peerProcess(Id):
     while True:
         connectionSocket, addr = serverSocket.accept()
 
-        # server receives handshake and needs to verify and then send it own back
-        message = connectionSocket.recv(32)
-        if message[:18] == handshakeMessage:
-            connectionID = int(message[28:])
-            connectionSocket.send(fullHandshake)
+        handle_accept(connectionSocket, addr, largestSize, fullHandshake)
 
-            # keeping track of my peers
-            peerId.append(connectionID) 
-            peerSockets[connectionID] = connectionSocket
-            peerIPandPort[connectionID] = addr
-        else:
-            connectionSocket.close()
-            print("server side: connection broken", Id, " and ", message[28:].decode()) # DEBUGGING TOOL CURRENTLY
+
+def handle_accept(connectionSocket, addr, largestSize, fullHandshake):
+    # server receives handshake and needs to verify and then send its own back
+    message = connectionSocket.recv(32)
+    if message[:18] == handshakeMessage:
+        connectionID = int(message[28:])
+        connectionSocket.send(fullHandshake)
+
+        # keeping track of my peers
+        peerId.append(connectionID) 
+        peerSockets[connectionID] = connectionSocket
+        peerIPandPort[connectionID] = addr
+    else:
+        connectionSocket.close()
+        print("server side: connection broken", Id, " and ", message[28:].decode())
 
 # First one to write should be Bitfield as its sent right away
 # converts bitfield into nonencoded string and then creates the full message via messageCreator
@@ -190,8 +199,8 @@ def bitFieldParser(decodedRawData) -> int:
     bits = bin(int(decodedRawData, 16))[2:].zfill(len(decodedRawData) * 4)
     return bits
 
-# compares self bitfield with peer bitfield... returns bitfield (1s is wanted peice and 0 is unwanted)
-def bitFieldComparer(selfBitList, bitlist, length) -> int:
+# compares self bitfield with peer bitfield... returns bitfield (1s is wanted piece and 0 is unwanted)
+def bitFieldWants(selfBitList, bitlist, length) -> int:
     buildBitString = ""
 
     selfBitList = format(selfBitList, 'b').rjust(length, '0')
@@ -294,7 +303,7 @@ if __name__ == "__main__":
     # bPrint(b2)
     # bPrint(b3)
 
-    # print(bitFieldComparer(b1, b2, length))
-    # print(bitFieldComparer(b3, b2, length))
-    # print(bitFieldComparer(b2, b1, length))
+    # print(bitFieldWants(b1, b2, length))
+    # print(bitFieldWants(b3, b2, length))
+    # print(bitFieldWants(b2, b1, length))
 
