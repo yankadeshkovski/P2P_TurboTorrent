@@ -65,12 +65,12 @@ def peerProcess(Id):
     # print(numPieces)
     # print(lastPieceSize)
 
-    # bit field based off of previous information in config files... ended up using a regular array since we just need to store 1s and 0s
-    # this might have to switch soon
+    # bit field based off of previous information in config files... going to use a bit string... easy comparisons, hopefully.
+    # this might have to switch soon (switched from array to 0b string)
     if hasFile:
-        bitfield = [1] * numPieces
+        bitfield = (1 << numPieces) - 1
     else:
-        bitfield = [0] * numPieces
+        bitfield = (1 << numPieces) - 0
 
     # print(bitfield)
 
@@ -151,11 +151,55 @@ def peerProcess(Id):
             connectionSocket.close()
             print("server side: connection broken", Id, " and ", message[28:].decode()) # DEBUGGING TOOL CURRENTLY
 
+# First one to write should be Bitfield as its sent right away
+# converts bitfield into nonencoded string and then creates the full message via messageCreator
+# returns full message to send
+# def bitFieldCreator(bitList) -> str:
+#     nonEncodedString = ""
+
+#     for i in range(bitList.bit_count()):
+#         nonEncodedString = nonEncodedString + str(get_bit(bitlist, i))
+
+#     return messageCreator("bitfield", nonEncodedString)
+
+# helper method
+# def get_bit(bitlist, index):
+    # shifts bitlist by index to the right and returns right most bit (in short gives bit at index)
+    # return (bitlist >> index) & 1
+
+# FINALLLLY GOT IT INTO HEX, WOW
+def bitFieldCreator(bitList) -> str:
+    byte = bitlist.to_bytes((len(format(bitlist, 'b')) + 7) // 8)
+    hexString = byte.hex().upper()
+    return messageCreator("bitfield", hexString)
+
+# reads raw byte message and converts it back into a bitlist for comparing with its own
+def bitFieldParser(decodedRawData) -> int:
+    bits = bin(int(decodedRawData, 16))[2:].zfill(len(decodedRawData) * 4)
+    return bits
+
+# compares self bitfield with peer bitfield... returns bitfield (1s is wanted peice and 0 is unwanted)
+def bitFieldComparer(bitlist) -> int:
+    return 0
+
+def chokeCreator():
+    return messageCreator("choke", "")
+
+def unchokeCreator():
+    return messageCreator("unchoke", "")
+
+def interestedCreator():
+    return messageCreator("interested", "")
+
+def notInterestedCreator():
+    return messageCreator("not interested", "")
+
+# hidden function only called by others... ^^ bitfield creator() etc
 # takes in type of message and the rawData 
 # returns full message to send
 # (need to create a function that creates rawData for each message)
     # Each message encoding will be different or at least to some degree. IE. bitfield needs to be turned into a string somehow
-def messageCreator(messageType, rawData) -> str: 
+def messageCreator(messageType, decodedRawData) -> str: 
     match messageType:
         case "choke":
             numericType = 0
@@ -173,9 +217,12 @@ def messageCreator(messageType, rawData) -> str:
             numericType = 6
         case "price":
             numericType = 7
+        
+    rawData = str(decodedRawData).encode()
 
     encodedType = str(numericType).encode()
-    encodedMessageLength = str(len(rawData + encodedType)).encode().rjust(4, bytes(1))
+    length = len(rawData) + 1
+    encodedMessageLength = str(length).rjust(4, "0").encode()
 
     return(encodedMessageLength + encodedType + rawData)
 
@@ -186,12 +233,20 @@ def messageParser(rawData) -> (int, str):
     messageType = rawData[4:5]
     prunedData = rawData[5:]
 
-    return (int(messageType.decode()), prunedData)
+    return (int(messageType.decode()), prunedData.decode())
 
 
 
 if __name__ == "__main__":
     #peerProcess(int(sys.argv[1]))
-    message = messageCreator("not interested", handshakeMessage)
+
+    # TESTING bitlist and bitfield creator and parser
+    bitlist = 0b11111001
+    message = bitFieldCreator(bitlist)
     print(message)
-    messageParser(message)
+    bits = bitFieldParser(messageParser(message)[1])
+    print(bits)
+
+    # TESTING choke, unchoke, interested, not interested
+    # message = chokeCreator()
+    # print(message)
