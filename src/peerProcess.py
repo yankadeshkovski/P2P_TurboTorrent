@@ -152,12 +152,16 @@ def peerProcess(Id):
     # handling recv messages from other hosts too
     # also needs to house the main logic now? 
     while True:
-        connectionSocket, addr = serverSocket.accept()
+        accept_peers(serverSocket, largestSize, fullHandshake)
 
-        handle_accept(connectionSocket, addr, largestSize, fullHandshake)
+def accept_peers(serverSocket, largestSize, fullHandshake):
+    while True:
+        connectionSocket, addr = serverSocket.accept() 
+
+        threading.Thread(target=handle_peers, args=(connectionSocket, addr, largestSize, fullHandshake), daemon=True).start()
 
 
-def handle_accept(connectionSocket, addr, largestSize, fullHandshake):
+def handle_peers(connectionSocket, addr, largestSize, fullHandshake):
     # server receives handshake and needs to verify and then send its own back
     message = connectionSocket.recv(32)
     if message[:18] == handshakeMessage:
@@ -171,6 +175,11 @@ def handle_accept(connectionSocket, addr, largestSize, fullHandshake):
     else:
         connectionSocket.close()
         print("server side: connection broken", Id, " and ", message[28:].decode())
+
+    while True:
+        message = connectionSocket.recv(largestSize)
+        msgType, data = messageParser(message)
+        print(msgType)
 
 # First one to write should be Bitfield as its sent right away
 # converts bitfield into nonencoded string and then creates the full message via messageCreator
