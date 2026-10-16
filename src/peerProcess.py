@@ -49,14 +49,19 @@ def peerProcess(Id):
         for line in f:
             if line.startswith("NumberOfPreferredNeighbors"):
                 numPreferredNeighbors = int(line.split()[1])
+
             elif line.startswith("UnchokingInterval"):
                 unchokingInterval = int(line.split()[1])
+
             elif line.startswith("OptimisticUnchokingInterval"):
                 optimisticUnchokingInterval = int(line.split()[1])
+
             elif line.startswith("FileName"):
                 fileName = line.split()[1]
+
             elif line.startswith("FileSize"):
                 fileSize = int(line.split()[1])
+
             elif line.startswith("PieceSize"):
                 pieceSize = int(line.split()[1])
 
@@ -65,13 +70,20 @@ def peerProcess(Id):
     # print(numPieces)
     # print(lastPieceSize)
 
-    # bit field based off of previous information in config files... going to use a bit string... easy comparisons, hopefully.
-    # this might have to switch soon (switched from array to 0b string)
+    # bit field based off of previous information in config files... going to use a bit int... easy comparisons, hopefully. I was incorrect. This is terrible. 
+    # this might have to switch soon (switched from array to 0b... not switching again)
     if hasFile:
         bitfield = (1 << numPieces) - 1
+        # print(len(format(bitfield, 'b')))
+        # print(numPieces)
     else:
-        bitfield = (1 << numPieces) - 0
+        bitfield = 0b0
 
+    print(bitFieldCreator(bitfield, numPieces))
+
+    # print(format(bitfield, 'b'))
+    # print()
+    # print()
     # print(bitfield)
 
     # need to start creating TCP connections
@@ -168,8 +180,8 @@ def peerProcess(Id):
     # return (bitlist >> index) & 1
 
 # FINALLLLY GOT IT INTO HEX, WOW
-def bitFieldCreator(bitList) -> str:
-    byte = bitlist.to_bytes((len(format(bitlist, 'b')) + 7) // 8)
+def bitFieldCreator(bitList, length) -> str:
+    byte = bitList.to_bytes((length + 7) // 8)
     hexString = byte.hex().upper()
     return messageCreator("bitfield", hexString)
 
@@ -179,8 +191,26 @@ def bitFieldParser(decodedRawData) -> int:
     return bits
 
 # compares self bitfield with peer bitfield... returns bitfield (1s is wanted peice and 0 is unwanted)
-def bitFieldComparer(bitlist) -> int:
-    return 0
+def bitFieldComparer(selfBitList, bitlist, length) -> int:
+    buildBitString = ""
+
+    selfBitList = format(selfBitList, 'b').rjust(length, '0')
+    bitlist = format(bitlist, 'b').rjust(length, '0')
+
+    # print(selfBitList, bitlist)
+
+    for i in range(length):
+        # print("build", selfBitList[i], bitlist[i])
+        if selfBitList[i] == '0' and bitlist[i] == '1':
+            buildBitString = buildBitString + '1'
+            # print("build 1")
+        else: 
+            buildBitString = buildBitString + '0'
+            # print("build 0")
+
+    # print(buildBitString)
+
+    return int(buildBitString)
 
 def chokeCreator():
     return messageCreator("choke", "")
@@ -235,18 +265,36 @@ def messageParser(rawData) -> (int, str):
 
     return (int(messageType.decode()), prunedData.decode())
 
-
+# debugging print
+def bPrint(num):
+    print(format(num, 'b'))
 
 if __name__ == "__main__":
-    #peerProcess(int(sys.argv[1]))
+    # TESTING running full process
+    peerProcess(int(sys.argv[1]))
 
     # TESTING bitlist and bitfield creator and parser
-    bitlist = 0b11111001
-    message = bitFieldCreator(bitlist)
-    print(message)
-    bits = bitFieldParser(messageParser(message)[1])
-    print(bits)
+    # bitlist = 0b11111001
+    # message = bitFieldCreator(bitlist)
+    # print(message)
+    # bits = bitFieldParser(messageParser(message)[1])
+    # print(bits)
 
     # TESTING choke, unchoke, interested, not interested
     # message = chokeCreator()
     # print(message)
+
+    # TESTING bitfield comparer
+    # b1 = 0b11111111
+    # b2 = 0b10101011
+    # b3 = 0b00000001
+    # length = 8
+
+    # bPrint(b1)
+    # bPrint(b2)
+    # bPrint(b3)
+
+    # print(bitFieldComparer(b1, b2, length))
+    # print(bitFieldComparer(b3, b2, length))
+    # print(bitFieldComparer(b2, b1, length))
+
