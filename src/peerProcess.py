@@ -10,9 +10,11 @@ handshakeMessage = "P2PFILESHARINGPROJ".encode()
 # map(ip, host) -> clientSocket 
 # We can get client socket via just map[map[peerId]]
 
-peerId = []
-peerSockets = {}
-peerIPandPort = {}
+# peerId = []
+# peerSockets = {} 
+# peerIPandPort = {}
+
+# these could be unnecessary since im starting new threads... will keep if i need them later.
 
 def peerProcess(Id):
     print(Id)
@@ -91,7 +93,11 @@ def peerProcess(Id):
     else:
         bitfield = 0b0
 
-    print(bitFieldCreator(bitfield, numPieces))
+    # testMESSAGE = bitFieldCreator(bitfield, numPieces)
+
+    # print(testMESSAGE)
+
+    # print(format(bitFieldParser(messageParser(testMESSAGE)[1]), 'b'))
 
     # print(format(bitfield, 'b'))
     # print()
@@ -139,9 +145,9 @@ def peerProcess(Id):
                     break
 
                 # keeping track of my peers
-                peerId.append(connectToTheseFriends[i][0])
-                peerSockets[connectToTheseFriends[i][0]] = clientSocket
-                peerIPandPort[connectToTheseFriends[i][0]] = (clientName, clientPort)
+                # peerId.append(connectToTheseFriends[i][0])
+                # peerSockets[connectToTheseFriends[i][0]] = clientSocket
+                # peerIPandPort[connectToTheseFriends[i][0]] = (clientName, clientPort)
 
                 clientSocket.send(bitFieldCreator(bitfield, numPieces))
             except socket.error: 
@@ -152,16 +158,21 @@ def peerProcess(Id):
     # handling recv messages from other hosts too
     # also needs to house the main logic now? 
     while True:
-        accept_peers(serverSocket, largestSize, fullHandshake)
+        accept_peers(serverSocket, largestSize, fullHandshake, bitfield, numPieces)
 
-def accept_peers(serverSocket, largestSize, fullHandshake):
+        # TODO
+
+        # Having Issues with more than two connections now. I think it is because of threading and some concurrency
+        # Need to look into this next
+
+def accept_peers(serverSocket, largestSize, fullHandshake, bitlist, numPieces):
     while True:
         connectionSocket, addr = serverSocket.accept() 
 
-        threading.Thread(target=handle_peers, args=(connectionSocket, addr, largestSize, fullHandshake), daemon=True).start()
+        threading.Thread(target=handle_peers, args=(connectionSocket, addr, largestSize, fullHandshake, bitlist, numPieces), daemon=True).start()
 
 
-def handle_peers(connectionSocket, addr, largestSize, fullHandshake):
+def handle_peers(connectionSocket, addr, largestSize, fullHandshake, bitfield, numPieces):
     # server receives handshake and needs to verify and then send its own back
     message = connectionSocket.recv(32)
     if message[:18] == handshakeMessage:
@@ -169,9 +180,9 @@ def handle_peers(connectionSocket, addr, largestSize, fullHandshake):
         connectionSocket.send(fullHandshake)
 
         # keeping track of my peers
-        peerId.append(connectionID) 
-        peerSockets[connectionID] = connectionSocket
-        peerIPandPort[connectionID] = addr
+        # peerId.append(connectionID) 
+        # peerSockets[connectionID] = connectionSocket might be unnecessary? unsure as of now, will keep in case i use later.
+        # peerIPandPort[connectionID] = addr
     else:
         connectionSocket.close()
         print("server side: connection broken", Id, " and ", message[28:].decode())
@@ -179,7 +190,39 @@ def handle_peers(connectionSocket, addr, largestSize, fullHandshake):
     while True:
         message = connectionSocket.recv(largestSize)
         msgType, data = messageParser(message)
-        print(msgType)
+
+
+        match msgType:
+            case 0:
+                break # TODO
+
+            case 1:
+                break # TODO
+
+            case 2:
+                break # TODO
+
+            case 3:
+                break # TODO
+
+            case 4:
+                break # TODO
+
+            case 5:
+                peerBitfield = bitFieldParser(data)
+                wantedFromSpecificPeer = bitFieldWants(bitfield, peerBitfield, numPieces)
+
+                # print(wantedFromSpecificPeer)
+
+                # if receives bitfield 
+                # also send a bitfield back as server -> TODO NEXT
+
+            case 6:
+                break # TODO
+
+            case 7:
+                break # TODO
+        
 
 # First one to write should be Bitfield as its sent right away
 # converts bitfield into nonencoded string and then creates the full message via messageCreator
@@ -203,9 +246,9 @@ def bitFieldCreator(bitList, length) -> str:
     hexString = byte.hex().upper()
     return messageCreator("bitfield", hexString)
 
-# reads raw byte message and converts it back into a bitlist for comparing with its own
+# reads string hex message and converts it back into a bitlist for comparing with its own
 def bitFieldParser(decodedRawData) -> int:
-    bits = bin(int(decodedRawData, 16))[2:].zfill(len(decodedRawData) * 4)
+    bits = int(str(decodedRawData), 16)
     return bits
 
 # compares self bitfield with peer bitfield... returns bitfield (1s is wanted piece and 0 is unwanted)
@@ -242,7 +285,19 @@ def interestedCreator():
 def notInterestedCreator():
     return messageCreator("not interested", "")
 
-# hidden function only called by others... ^^ bitfield creator() etc
+def haveCreator():
+    # TODO
+    return 0
+
+def requestCreator():
+    # TODO
+    return 0
+
+def pieceCreator():
+    # TODO
+    return 0
+
+# hidden function only called by others... ^^ BLANKcreator() etc
 # takes in type of message and the rawData 
 # returns full message to send
 # (need to create a function that creates rawData for each message)
@@ -251,18 +306,25 @@ def messageCreator(messageType, decodedRawData) -> str:
     match messageType:
         case "choke":
             numericType = 0
+
         case "unchoke":
             numericType = 1
+
         case "interested":
             numericType = 2
+
         case "not interested":
             numericType = 3
+
         case "have":
             numericType = 4
+
         case "bitfield":
             numericType = 5
+
         case "request":
             numericType = 6
+
         case "price":
             numericType = 7
         
@@ -281,9 +343,9 @@ def messageParser(rawData) -> (int, str):
     messageType = rawData[4:5]
     prunedData = rawData[5:]
 
-    return (int(messageType.decode()), prunedData.decode())
+    return (int(messageType.decode()), prunedData.decode()) # prunedData.decode() is a string
 
-# debugging print
+# debugging print binary
 def bPrint(num):
     print(format(num, 'b'))
 
