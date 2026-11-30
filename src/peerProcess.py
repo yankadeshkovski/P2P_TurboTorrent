@@ -234,13 +234,15 @@ def peerProcess(Id):
                          args=(serverSocket, fullHandshake, bitfield, numPieces),
                          daemon=True).start()
 
-    #TODO add neighbor timing and omptimistic unchoking here
+    threading.Thread(target=preferred_loop, daemon=True).start()
+    threading.Thread(target=optimistic_loop, daemon=True).start()
 
 # keep the process alive; sleeping (not blocking in accept) lets Ctrl+C work
     try:
         while True:
             time.sleep(1)
 
+            # terminate only when all peers have the final image
             if all_done():
                 time.sleep(2)  # let the last 'have' messages flush out
                 print("all peers have the complete file, shutting down")
@@ -301,10 +303,16 @@ def handle_connection(sock, neighborId, bitfield, numPieces):
             # these will all need to use with s.lock in the future
             match msgType:
                 case 0:  # choke
-                    print("got choke from", neighborId)  # TODO
+                    with S.lock:
+                        S.chokedByThem[neighborId] = True
+                        S.requested[neighborId] = None
+                        log("Peer " + str(S.myId) + " is choked by Peer " + str(neighborId) + ".")
 
                 case 1:  # unchoke
-                    print("got unchoke from", neighborId)  # TODO
+                    with S.lock:
+                        S.chokedByThem[neighborId] = False
+                    log("Peer " + str(S.myId) + " is unchoked by Peer " + str(neighborId) + ".")
+                    request_next(neighborId)
 
                 case 2:  # interested
                     print("got interested from", neighborId)  # TODO
@@ -336,6 +344,23 @@ def handle_connection(sock, neighborId, bitfield, numPieces):
 ###################################################
 
 #TODO write the functions of things needed in the above cases
+
+def request_next(neighborId):
+    with S.lock:
+        if S.chokedByThem[neighborId] or S.requested[neighborId] is not None:
+            return
+
+        wants = bitFieldWants(S.bitfield, S.neighborBitfield[neighborId], S.numPieces)
+        inFlight = {v for v in S.requested.values() if v is not None}
+        options = [i for i in bits_to_indices(wants, S.numPieces) if i not in inFlight]
+
+        if not options:
+            return
+
+        pieceIndex = random.choice(options)
+        S.requested[neighborId] = pieceIndex
+
+    send_to(neighborId, requestCreator(pieceIndex))
 
 def all_done():
     with S.lock:
@@ -403,6 +428,9 @@ def requestCreator(pieceIndex):
 
 def pieceCreator(pieceIndex, pieceData):
     return make_msg(PIECE, struct.pack(">I", pieceIndex) + pieceData)
+
+def bits_to_indices(bitInt, numPieces):
+    return [i for i in range(numPieces) if (bitInt >> (numPieces - 1 - i)) & 1]
 
 # debugging print binary
 def bPrint(num):
