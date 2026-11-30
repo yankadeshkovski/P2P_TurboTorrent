@@ -235,7 +235,7 @@ def peerProcess(Id):
                          daemon=True).start()
 
     threading.Thread(target=preferred_loop, daemon=True).start()
-    #threading.Thread(target=optimistic_loop, daemon=True).start()
+    threading.Thread(target=optimistic_loop, daemon=True).start()
 
 # keep the process alive; sleeping (not blocking in accept) lets Ctrl+C work
     try:
@@ -315,19 +315,37 @@ def handle_connection(sock, neighborId, bitfield, numPieces):
                     request_next(neighborId)
 
                 case 2:  # interested
-                    print("got interested from", neighborId)  # TODO
+                    with S.lock:
+                        S.neighborInterested[neighborId] = True
+                    log("Peer " + str(S.myId) + " received the 'interested' message from Peer " + str(neighborId) + ".")
 
                 case 3:  # not interested
-                    print("got not interested from", neighborId)  # TODO
+                    with S.lock:
+                        S.neighborInterested[neighborId] = False
+                    log("Peer " + str(S.myId) + " received the 'not interested' message from Peer " + str(neighborId) + ".")
 
                 case 4:  # have
-                    print("got have from", neighborId)  # TODO
+                    pieceIndex = struct.unpack(">I", payload)[0]
+                    with S.lock:
+                        S.neighborBitfield[neighborId] |= 1 << (S.numPieces - 1 - pieceIndex)
+                        if S.neighborBitfield[neighborId] == S.fullMask:
+                            S.completeNeighbors.add(neighborId)
+
+                    log("Peer " + str(S.myId) + " received the 'have' message from " + str(neighborId) + " for the piece " + str(pieceIndex) + ".")
+                    
+                    update_interest(neighborId)
+                    request_next(neighborId)
 
                 case 5:  # bitfield
                     peerBitfield = bitFieldParser(payload, numPieces)
                     wantedFromSpecificPeer = bitFieldWants(bitfield, peerBitfield, numPieces)
                     print("bitfield from", neighborId, "wanted:", format(wantedFromSpecificPeer, 'b'))  # DEBUGGING
-                    # TODO: send interested / not interested based on wantedFromSpecificPeer
+
+                    with S.lock:
+                        S.neighborBitfield[neighborId] = peerBitfield
+                        if peerBitfield == S.fullMask:
+                            S.completeNeighbors.add(neighborId)
+                    update_interest(neighborId)
 
                 case 6:  # request
                     print("got request from", neighborId)  # TODO
@@ -344,6 +362,49 @@ def handle_connection(sock, neighborId, bitfield, numPieces):
 ###################################################
 
 #TODO write the functions of things needed in the above cases
+
+def update_interest(neighborId):
+    with S.lock:
+        wants = bitFieldWants(S.bitfield, S.neighborBitfield[neighborId], S.numPieces)
+        interested = (wants != 0)
+
+        if S.iAmInterested[neighborId] == interested:
+            return
+        S.iAmInterested[neighborId] = interested
+
+    if interested:
+        send_to(neighborId, interestedCreator())
+    else:
+        send_to(neighborId, notInterestedCreator())
+
+def optimistic_loop():
+    while True:
+        time.sleep(S.m)
+        select_optimistic()
+
+def select_optimistic():
+    newOne = None
+    oldToChoke = None
+
+    with S.lock:
+        candidates = [n for n in S.iChoke if S.iChoke[n] and S.neighborInterested[n]]
+        if not candidates:
+            return
+
+        old = S.optimistic
+        newOne = random.choice(candidates)
+        S.optimistic = newOne
+        S.iChoke[newOne] = False
+
+        if old is not None and old != newOne and old not in S.preferred and not S.iChoke.get(old, True):
+            S.iChoke[old] = True
+            oldToChoke = old
+
+    log("Peer " + str(S.myId) + " has the optimistically unchoked neighbor " + str(newOne) + ".")
+
+    send_to(newOne, unchokeCreator())
+    if oldToChoke is not None:
+        send_to(oldToChoke, chokeCreator())
 
 def preferred_loop():
     while True:
