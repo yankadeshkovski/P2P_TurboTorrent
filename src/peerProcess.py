@@ -11,7 +11,7 @@ handshakeMessage = "P2PFILESHARINGPROJ".encode()
 
 # need a way to store where all my conncetions are: 
 # map(peerId) -> (ip, host)
-# map(ip, host) -> clientSocket 
+# map(ip, host) -> clientSocket     
 # We can get client socket via just map[map[peerId]]
 
 # these could be unnecessary since im starting new threads... will keep if i need them later.
@@ -64,7 +64,7 @@ class PeerState:
         self.optimistic = None
         self.completeNeighbors = set()  
 
-        self.dir = "peer_" + str(myId)
+        self.dir = str(myId)
         os.makedirs(self.dir, exist_ok=True)
 
         self.logFile = open("log_peer_" + str(myId) + ".log", "w")
