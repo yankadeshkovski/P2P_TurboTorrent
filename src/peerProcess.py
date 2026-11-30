@@ -16,6 +16,15 @@ handshakeMessage = "P2PFILESHARINGPROJ".encode()
 
 peerSockets = {}
 
+CHOKE = 0
+UNCHOKE = 1
+INTERESTED = 2
+NOT_INTERESTED = 3
+HAVE = 4
+BITFIELD = 5
+REQUEST = 6
+PIECE = 7
+
 def peerProcess(Id):
     print(Id)
 
@@ -73,45 +82,26 @@ def peerProcess(Id):
             elif line.startswith("PieceSize"):
                 pieceSize = int(line.split()[1])
 
-    numPieces = fileSize // pieceSize + 1
-    lastPieceSize = fileSize % pieceSize
+    numPieces = math.ceil(fileSize / pieceSize)
+    lastPieceSize = fileSize - (numPieces - 1) * pieceSize
 
-    largestSize = max(5 + ((numPieces+7)//8), 5 + pieceSize)
-
-
-    # bit field based off of previous information in config files... going to use a bit int... easy comparisons, hopefully. I was incorrect. This is terrible. 
-    # this might have to switch soon (switched from array to 0b... not switching again)
+    # bitfield as an int: bit (numPieces-1-i) is piece i, so piece 0 is the
+    # highest bit. bitFieldCreator shifts it so spare bits end up at the end.
     if hasFile:
         bitfield = (1 << numPieces) - 1
-        # print(len(format(bitfield, 'b')))
-        # print(numPieces)
     else:
-        bitfield = 0b0
-
-    # testMESSAGE = bitFieldCreator(bitfield, numPieces)
-
-    # print(testMESSAGE)
-
-    # print(format(bitFieldParser(messageParser(testMESSAGE)[1]), 'b'))
-
-    # print(format(bitfield, 'b'))
-    # print()
-    # print()
-    # print(bitfield)
+        bitfield = 0
 
     # need to start creating TCP connections
 
-    fullHandshake = handshakeMessage + bytes(10) + str(Id).encode().rjust(4, bytes(1))
-    # print(len(bytes(1)))
-    # print(fullHandshake)
-    # print(len(fullHandshake))
+    fullHandshake = handshakeMessage + bytes(10) + struct.pack(">I", Id)
 
     # server side TCP connections (being reached out to)
     if not lastPeer:
-        serverPort = port
         serverSocket = socket(AF_INET, SOCK_STREAM)
-        serverSocket.bind((host, serverPort))
-        serverSocket.listen(1)
+        serverSocket.setsockopt(SOL_SOCKET, SO_REUSEADDR, 1)
+        serverSocket.bind((host, port))
+        serverSocket.listen(10)
 
         print("host listening") # DEBUGGING TOOL CURRENTLY
 
@@ -121,33 +111,31 @@ def peerProcess(Id):
         for i in range(len(connectToTheseFriends)):
             clientName = connectToTheseFriends[i][1]
             clientPort = connectToTheseFriends[i][2]
+            expectedId = int(connectToTheseFriends[i][0])
             clientSocket = socket(AF_INET, SOCK_STREAM)
 
             try: 
                 clientSocket.connect((clientName, int(clientPort)))
+
                 # starting the handshake here
-                clientSocket.send(fullHandshake)
+                clientSocket.sendall(fullHandshake)
+                reply = recv_exact(clientSocket, 32)
+                neighborId = int.from_bytes(reply[28:32], "big")
 
-                message = clientSocket.recv(32)
-
-                # print(message[28:])
-                # print(connectToTheseFriends[i][0])
-
-                if message[:18] != handshakeMessage or message[28:].decode() != connectToTheseFriends[i][0]:
+                if reply[:18] != handshakeMessage or neighborId != expectedId:
+                    print("client side: bad handshake from", neighborId, "expected", expectedId)  # DEBUGGING
                     clientSocket.close()
-                    print(message)
-                    print("client side: broken connection", Id, " and ", message[28:].decode(), "Broken on Handshake") # DEBUGGING TOOL CURRENTLY
-                    break
+                    continue
 
-                # keeping track of my peers
-                # peerId.append(connectToTheseFriends[i][0])
-                # peerSockets[connectToTheseFriends[i][0]] = clientSocket
-                # peerIPandPort[connectToTheseFriends[i][0]] = (clientName, clientPort)
-                peerSockets[int(connectToTheseFriends[i][0])] = clientSocket
+                # keep a reference so the socket is never garbage collected
+                peerSockets[neighborId] = clientSocket
 
-                clientSocket.send(bitFieldCreator(bitfield, numPieces))
-            except socket.error: 
-                print("client side: broken connection", Id, " and ", message[28:].decode(), "Broken on Connection") # DEBUGGING TOOL CURRENTLY
+                threading.Thread(target=handle_connection,
+                                 args=(clientSocket, neighborId, bitfield, numPieces),
+                                 daemon=True).start()
+
+            except OSError as e:
+                print("client side: could not connect to", expectedId, e)  # DEBUGGING
                 clientSocket.close()
 
     # connecting to client sockets as a server
@@ -155,196 +143,152 @@ def peerProcess(Id):
     # also needs to house the main logic now? 
     if not lastPeer:
         threading.Thread(target=accept_peers,
-                     args=(serverSocket, largestSize, fullHandshake, bitfield, numPieces),
-                     daemon=True).start()
+                         args=(serverSocket, fullHandshake, bitfield, numPieces),
+                         daemon=True).start()
 
+# keep the process alive; sleeping (not blocking in accept) lets Ctrl+C work
     try:
         while True:
             time.sleep(1)
+
+            #TODO preferred neighbor timer, optimistic unchoke timer, termination check
+    
     except KeyboardInterrupt:
         print("shutting down")
 
-        #TODO this whole thing bro
 
-def accept_peers(serverSocket, largestSize, fullHandshake, bitlist, numPieces):
+def accept_peers(serverSocket, fullHandshake, bitfield, numPieces):
     while True:
-        connectionSocket, addr = serverSocket.accept() 
+        connectionSocket, addr = serverSocket.accept()
 
-        threading.Thread(target=handle_peers, args=(connectionSocket, addr, largestSize, fullHandshake, bitlist, numPieces), daemon=True).start()
+        threading.Thread(target=handle_peers,
+                         args=(connectionSocket, fullHandshake, bitfield, numPieces),
+                         daemon=True).start()
 
 
-def handle_peers(connectionSocket, addr, largestSize, fullHandshake, bitfield, numPieces):
-    # server receives handshake and needs to verify and then send its own back
-    message = connectionSocket.recv(32)
-    if message[:18] == handshakeMessage:
-        connectionID = int(message[28:])
-        connectionSocket.send(fullHandshake)
+def handle_peers(connectionSocket, fullHandshake, bitfield, numPieces):
+    try:
+        message = recv_exact(connectionSocket, 32)
 
-        # keeping track of my peers
-        # peerId.append(connectionID) 
-        # peerSockets[connectionID] = connectionSocket might be unnecessary? unsure as of now, will keep in case i use later.
-        # peerIPandPort[connectionID] = addr
-    else:
+        if message[:18] != handshakeMessage:
+            print("server side: bad handshake header")  # DEBUGGING
+            connectionSocket.close()
+            return
+
+        neighborId = int.from_bytes(message[28:32], "big")
+        connectionSocket.sendall(fullHandshake)
+
+        peerSockets[neighborId] = connectionSocket
+
+    except OSError as e:
+        print("server side: handshake failed", e)  # DEBUGGING
         connectionSocket.close()
-        print("server side: connection broken", Id, " and ", message[28:].decode())
+        return
 
-    while True:
-        message = connectionSocket.recv(largestSize)
-        msgType, data = messageParser(message)
+    handle_connection(connectionSocket, neighborId, bitfield, numPieces)
+
+def handle_connection(sock, neighborId, bitfield, numPieces):
+    try:
+        # first message after the handshake
+        sock.sendall(bitFieldCreator(bitfield, numPieces))
+
+        while True:
+            msgType, payload = read_message(sock)
+
+            match msgType:
+                case 0:  # choke
+                    print("got choke from", neighborId)  # TODO
+
+                case 1:  # unchoke
+                    print("got unchoke from", neighborId)  # TODO
+
+                case 2:  # interested
+                    print("got interested from", neighborId)  # TODO
+
+                case 3:  # not interested
+                    print("got not interested from", neighborId)  # TODO
+
+                case 4:  # have
+                    print("got have from", neighborId)  # TODO
+
+                case 5:  # bitfield
+                    peerBitfield = bitFieldParser(payload, numPieces)
+                    wantedFromSpecificPeer = bitFieldWants(bitfield, peerBitfield, numPieces)
+                    print("bitfield from", neighborId, "wanted:", format(wantedFromSpecificPeer, 'b'))  # DEBUGGING
+                    # TODO: send interested / not interested based on wantedFromSpecificPeer
+
+                case 6:  # request
+                    print("got request from", neighborId)  # TODO
+
+                case 7:  # piece
+                    print("got piece from", neighborId)  # TODO
+
+    except OSError as e:
+        # ConnectionError is a subclass of OSError, so a closed neighbor lands here
+        print("neighbor", neighborId, "disconnected:", e)  # DEBUGGING
+
+###################################################################
+#    >>>>>>>>>>>>>>>>>>   HELPERS BELOW    <<<<<<<<<<<<<<<<<<<    #
+###################################################################
+
+# recv() can return fewer bytes than asked for, so keep reading until we have n
+def recv_exact(sock, n):
+    buffer = b""
+    while len(buffer) < n:
+        chunk = sock.recv(n - len(buffer))
+        if not chunk:
+            raise ConnectionError("peer closed connection")
+        buffer += chunk
+    return buffer
+
+# reads one full message from the socket -> (type as int, payload as bytes)
+def read_message(sock):
+    length = int.from_bytes(recv_exact(sock, 4), "big")  
+    body = recv_exact(sock, length)
+    return body[0], body[1:]
+
+# builds a full message to send
+def make_msg(msgType, payload=b"") -> bytes:
+    return struct.pack(">IB", len(payload) + 1, msgType) + payload
 
 
-        match msgType:
-            case 0:
-                break # TODO
-
-            case 1:
-                break # TODO
-
-            case 2:
-                break # TODO
-
-            case 3:
-                break # TODO
-
-            case 4:
-                break # TODO
-
-            case 5:
-                peerBitfield = bitFieldParser(data)
-                wantedFromSpecificPeer = bitFieldWants(bitfield, peerBitfield, numPieces)
-
-                # print(wantedFromSpecificPeer)
-
-                # if receives bitfield 
-                # also send a bitfield back as server -> TODO NEXT
-
-            case 6:
-                break # TODO
-
-            case 7:
-                break # TODO
-        
-
-# First one to write should be Bitfield as its sent right away
-# converts bitfield into nonencoded string and then creates the full message via messageCreator
-# returns full message to send
-# def bitFieldCreator(bitList) -> str:
-#     nonEncodedString = ""
-
-#     for i in range(bitList.bit_count()):
-#         nonEncodedString = nonEncodedString + str(get_bit(bitlist, i))
-
-#     return messageCreator("bitfield", nonEncodedString)
-
-# helper method
-# def get_bit(bitlist, index):
-    # shifts bitlist by index to the right and returns right most bit (in short gives bit at index)
-    # return (bitlist >> index) & 1
-
-# FINALLLLY GOT IT INTO HEX, WOW
-def bitFieldCreator(bitList, length) -> str:
-    byte = bitList.to_bytes((length + 7) // 8)
-    hexString = byte.hex().upper()
-    return messageCreator("bitfield", hexString)
+def bitFieldCreator(bitInt, numPieces) -> bytes:
+    nbytes = (numPieces + 7) // 8
+    shifted = bitInt << (nbytes * 8 - numPieces)
+    return make_msg(BITFIELD, shifted.to_bytes(nbytes, "big"))
 
 # reads string hex message and converts it back into a bitlist for comparing with its own
-def bitFieldParser(decodedRawData) -> int:
-    bits = int(str(decodedRawData), 16)
-    return bits
+def bitFieldParser(payload, numPieces) -> int:
+    nbytes = (numPieces + 7) // 8
+    return int.from_bytes(payload, "big") >> (nbytes * 8 - numPieces)
 
 # compares self bitfield with peer bitfield... returns bitfield (1s is wanted piece and 0 is unwanted)
-def bitFieldWants(selfBitList, bitlist, length) -> int:
-    buildBitString = ""
+def bitFieldWants(selfBitList, peerBitList, numPieces) -> int:
+    return peerBitList & ~selfBitList
 
-    selfBitList = format(selfBitList, 'b').rjust(length, '0')
-    bitlist = format(bitlist, 'b').rjust(length, '0')
-
-    # print(selfBitList, bitlist)
-
-    for i in range(length):
-        # print("build", selfBitList[i], bitlist[i])
-        if selfBitList[i] == '0' and bitlist[i] == '1':
-            buildBitString = buildBitString + '1'
-            # print("build 1")
-        else: 
-            buildBitString = buildBitString + '0'
-            # print("build 0")
-
-    # print(buildBitString)
-
-    return int(buildBitString)
+def hasPiece(bitInt, index, numPieces) -> bool:
+    return (bitInt >> (numPieces - 1 - index)) & 1 == 1
 
 def chokeCreator():
-    return messageCreator("choke", "")
+    return make_msg(CHOKE)
 
 def unchokeCreator():
-    return messageCreator("unchoke", "")
+    return make_msg(UNCHOKE)
 
 def interestedCreator():
-    return messageCreator("interested", "")
+    return make_msg(INTERESTED)
 
 def notInterestedCreator():
-    return messageCreator("not interested", "")
+    return make_msg(NOT_INTERESTED)
 
-def haveCreator():
-    # TODO
-    return 0
+def haveCreator(pieceIndex):
+    return make_msg(HAVE, struct.pack(">I", pieceIndex))
 
-def requestCreator():
-    # TODO
-    return 0
+def requestCreator(pieceIndex):
+    return make_msg(REQUEST, struct.pack(">I", pieceIndex))
 
-def pieceCreator():
-    # TODO
-    return 0
-
-# hidden function only called by others... ^^ BLANKcreator() etc
-# takes in type of message and the rawData 
-# returns full message to send
-# (need to create a function that creates rawData for each message)
-    # Each message encoding will be different or at least to some degree. IE. bitfield needs to be turned into a string somehow
-def messageCreator(messageType, decodedRawData) -> str: 
-    match messageType:
-        case "choke":
-            numericType = 0
-
-        case "unchoke":
-            numericType = 1
-
-        case "interested":
-            numericType = 2
-
-        case "not interested":
-            numericType = 3
-
-        case "have":
-            numericType = 4
-
-        case "bitfield":
-            numericType = 5
-
-        case "request":
-            numericType = 6
-
-        case "price":
-            numericType = 7
-        
-    rawData = str(decodedRawData).encode()
-
-    encodedType = str(numericType).encode()
-    length = len(rawData) + 1
-    encodedMessageLength = str(length).rjust(4, "0").encode()
-
-    return(encodedMessageLength + encodedType + rawData)
-
-# Parses a message into messageType and the prunedRawData
-# We will still need to convert it back to normal data at some point because it isn't just a string but some sort of data structure
-def messageParser(rawData) -> (int, str):
-    messageLength = rawData[:4]
-    messageType = rawData[4:5]
-    prunedData = rawData[5:]
-
-    return (int(messageType.decode()), prunedData.decode()) # prunedData.decode() is a string
+def pieceCreator(pieceIndex, pieceData):
+    return make_msg(PIECE, struct.pack(">I", pieceIndex) + pieceData)
 
 # debugging print binary
 def bPrint(num):
@@ -353,29 +297,4 @@ def bPrint(num):
 if __name__ == "__main__":
     # TESTING running full process
     peerProcess(int(sys.argv[1]))
-
-    # TESTING bitlist and bitfield creator and parser
-    # bitlist = 0b11111001
-    # message = bitFieldCreator(bitlist)
-    # print(message)
-    # bits = bitFieldParser(messageParser(message)[1])
-    # print(bits)
-
-    # TESTING choke, unchoke, interested, not interested
-    # message = chokeCreator()
-    # print(message)
-
-    # TESTING bitfield comparer
-    # b1 = 0b11111111
-    # b2 = 0b10101011
-    # b3 = 0b00000001
-    # length = 8
-
-    # bPrint(b1)
-    # bPrint(b2)
-    # bPrint(b3)
-
-    # print(bitFieldWants(b1, b2, length))
-    # print(bitFieldWants(b3, b2, length))
-    # print(bitFieldWants(b2, b1, length))
 
