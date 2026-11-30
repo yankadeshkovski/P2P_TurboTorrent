@@ -235,7 +235,7 @@ def peerProcess(Id):
                          daemon=True).start()
 
     threading.Thread(target=preferred_loop, daemon=True).start()
-    threading.Thread(target=optimistic_loop, daemon=True).start()
+    #threading.Thread(target=optimistic_loop, daemon=True).start()
 
 # keep the process alive; sleeping (not blocking in accept) lets Ctrl+C work
     try:
@@ -344,6 +344,49 @@ def handle_connection(sock, neighborId, bitfield, numPieces):
 ###################################################
 
 #TODO write the functions of things needed in the above cases
+
+def preferred_loop():
+    while True:
+        time.sleep(S.p)
+        select_preferred()
+
+def select_preferred():
+    toUnchoke = []
+    toChoke = []
+
+    with S.lock:
+        interested = [n for n in S.neighborInterested if S.neighborInterested[n]]
+
+        random.shuffle(interested) # tie-breaker (random tho)
+        if S.bitfield != S.fullMask: # best download rate first
+            interested.sort(key=lambda n: S.bytesFrom[n], reverse=True)
+
+        chosen = set(interested[:S.k])
+
+        for n in S.bytesFrom: # new interval starts now
+            S.bytesFrom[n] = 0
+
+        for n in chosen:
+            if S.iChoke[n]:
+                S.iChoke[n] = False
+                toUnchoke.append(n)
+
+        for n in list(S.iChoke.keys()):
+            if (not S.iChoke[n]) and n not in chosen and n != S.optimistic:
+                S.iChoke[n] = True
+                toChoke.append(n)
+
+        changed = (chosen != S.preferred)
+        S.preferred = chosen
+        listing = sorted(chosen)
+
+    if changed:
+        log("Peer " + str(S.myId) + " has the preferred neighbors " + ",".join(str(n) for n in listing) + ".")
+
+    for n in toUnchoke:
+        send_to(n, unchokeCreator())
+    for n in toChoke:
+        send_to(n, chokeCreator())
 
 def request_next(neighborId):
     with S.lock:
