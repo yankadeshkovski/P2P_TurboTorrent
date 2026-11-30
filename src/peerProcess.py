@@ -348,10 +348,15 @@ def handle_connection(sock, neighborId, bitfield, numPieces):
                     update_interest(neighborId)
 
                 case 6:  # request
-                    print("got request from", neighborId)  # TODO
+                    pieceIndex = struct.unpack(">I", payload)[0]
+                    with S.lock:
+                        allowed = not S.iChoke[neighborId]
+                        data = S.pieces.get(pieceIndex)
+                    if allowed and data is not None:
+                        send_to(neighborId, pieceCreator(pieceIndex, data))
 
                 case 7:  # piece
-                    print("got piece from", neighborId)  # TODO
+                    handle_piece(neighborId, payload)
 
     except OSError as e:
         # ConnectionError is a subclass of OSError, so a closed neighbor lands here
@@ -362,6 +367,52 @@ def handle_connection(sock, neighborId, bitfield, numPieces):
 ###################################################
 
 #TODO write the functions of things needed in the above cases
+
+def handle_piece(neighborId, payload):
+    pieceIndex = struct.unpack(">I", payload[:4])[0]
+    data = payload[4:]
+
+    isNew = False
+    justCompleted = False
+    count = 0
+
+    with S.lock:
+        S.bytesFrom[neighborId] += len(data)
+
+        if S.requested[neighborId] == pieceIndex:
+            S.requested[neighborId] = None
+
+        if pieceIndex not in S.pieces:    # ignore duplicates
+            S.pieces[pieceIndex] = data
+            S.bitfield |= 1 << (S.numPieces - 1 - pieceIndex)
+            isNew = True
+            count = len(S.pieces)
+            if S.bitfield == S.fullMask:
+                justCompleted = True
+
+        neighbors = list(S.neighborBitfield.keys())
+
+    if isNew:
+        log("Peer " + str(S.myId) + " has downloaded the piece " + str(pieceIndex) + " from " + str(neighborId) +
+            ". Now the number of pieces it has is " + str(count) + ".")
+
+        if justCompleted:
+            save_file()
+            log("Peer " + str(S.myId) + " has downloaded the complete file.")
+
+        # tell everyone, then re-check who I'm still interested in
+        for n in neighbors:
+            send_to(n, haveCreator(pieceIndex))
+        for n in neighbors:
+            update_interest(n)
+
+    request_next(neighborId)
+
+def save_file():
+    with S.lock:
+        data = b"".join(S.pieces[i] for i in range(S.numPieces))
+    with open(os.path.join(S.dir, S.fileName), "wb") as f:
+        f.write(data)
 
 def update_interest(neighborId):
     with S.lock:
