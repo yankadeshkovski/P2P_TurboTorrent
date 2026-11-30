@@ -2,6 +2,8 @@ import sys
 from socket import *
 import time
 import threading
+import struct
+import math
 
 handshakeMessage = "P2PFILESHARINGPROJ".encode()
 
@@ -10,11 +12,9 @@ handshakeMessage = "P2PFILESHARINGPROJ".encode()
 # map(ip, host) -> clientSocket 
 # We can get client socket via just map[map[peerId]]
 
-# peerId = []
-# peerSockets = {} 
-# peerIPandPort = {}
-
 # these could be unnecessary since im starting new threads... will keep if i need them later.
+
+peerSockets = {}
 
 def peerProcess(Id):
     print(Id)
@@ -38,10 +38,6 @@ def peerProcess(Id):
                 lastPeer = True
         
         f.seek(0)
-        # if (firstPeer):
-        #     print("first")
-        # if (lastPeer):
-        #     print("last")
 
         # knows its own information plus the ones it needs to send a TCP request to
         for line in f: 
@@ -81,8 +77,7 @@ def peerProcess(Id):
     lastPieceSize = fileSize % pieceSize
 
     largestSize = max(5 + ((numPieces+7)//8), 5 + pieceSize)
-    # print(numPieces)
-    # print(lastPieceSize)
+
 
     # bit field based off of previous information in config files... going to use a bit int... easy comparisons, hopefully. I was incorrect. This is terrible. 
     # this might have to switch soon (switched from array to 0b... not switching again)
@@ -148,6 +143,7 @@ def peerProcess(Id):
                 # peerId.append(connectToTheseFriends[i][0])
                 # peerSockets[connectToTheseFriends[i][0]] = clientSocket
                 # peerIPandPort[connectToTheseFriends[i][0]] = (clientName, clientPort)
+                peerSockets[int(connectToTheseFriends[i][0])] = clientSocket
 
                 clientSocket.send(bitFieldCreator(bitfield, numPieces))
             except socket.error: 
@@ -157,13 +153,18 @@ def peerProcess(Id):
     # connecting to client sockets as a server
     # handling recv messages from other hosts too
     # also needs to house the main logic now? 
-    while True:
-        accept_peers(serverSocket, largestSize, fullHandshake, bitfield, numPieces)
+    if not lastPeer:
+        threading.Thread(target=accept_peers,
+                     args=(serverSocket, largestSize, fullHandshake, bitfield, numPieces),
+                     daemon=True).start()
 
-        # TODO
+    try:
+        while True:
+            time.sleep(1)
+    except KeyboardInterrupt:
+        print("shutting down")
 
-        # Having Issues with more than two connections now. I think it is because of threading and some concurrency
-        # Need to look into this next
+        #TODO this whole thing bro
 
 def accept_peers(serverSocket, largestSize, fullHandshake, bitlist, numPieces):
     while True:
