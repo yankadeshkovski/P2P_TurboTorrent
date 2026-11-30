@@ -4,6 +4,8 @@ import time
 import threading
 import struct
 import math
+import os
+import random
 
 handshakeMessage = "P2PFILESHARINGPROJ".encode()
 
@@ -24,6 +26,84 @@ HAVE = 4
 BITFIELD = 5
 REQUEST = 6
 PIECE = 7
+
+S = None
+
+##############################################
+# >>>>>>>>>>>>>> SHARED STUFF <<<<<<<<<<<<<< #
+##############################################
+
+class PeerState:
+    def __init__(self, myId, numPieces, pieceSize, fileSize, fileName, hasFile, k, p, m, totalPeers):
+        self.lock = threading.RLock()
+
+        self.myId = myId
+        self.numPieces = numPieces
+        self.pieceSize = pieceSize
+        self.fileSize = fileSize
+        self.fileName = fileName
+        self.k = k                      
+        self.p = p                      
+        self.m = m                      
+        self.totalPeers = totalPeers
+
+        self.fullMask = (1 << numPieces) - 1
+        self.bitfield = 0               
+        self.pieces = {}                
+
+        self.neighborBitfield = {}      
+        self.neighborInterested = {}    
+        self.iAmInterested = {}        
+        self.chokedByThem = {}         
+        self.iChoke = {}              
+        self.requested = {}            
+        self.bytesFrom = {}            
+        self.sendLocks = {}          
+
+        self.preferred = set()
+        self.optimistic = None
+        self.completeNeighbors = set()  
+
+        self.dir = "peer_" + str(myId)
+        os.makedirs(self.dir, exist_ok=True)
+
+        self.logFile = open("log_peer_" + str(myId) + ".log", "w")
+        self.logLock = threading.Lock()
+
+        if hasFile:
+            with open(os.path.join(self.dir, fileName), "rb") as f:
+                data = f.read()
+            for i in range(numPieces):
+                self.pieces[i] = data[i * pieceSize:(i + 1) * pieceSize]
+            self.bitfield = self.fullMask
+
+
+def init_state(*args):
+    global S
+    S = PeerState(*args)
+
+
+def log(msg):
+    stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+    with S.logLock:
+        S.logFile.write("[" + stamp + "]: " + msg + "\n")
+        S.logFile.flush()
+
+
+def send_to(neighborId, data):
+    sock = peerSockets.get(neighborId)
+    lk = S.sendLocks.get(neighborId)
+    if sock is None or lk is None:
+        return
+    try:
+        with lk:
+            sock.sendall(data)
+    except OSError:
+        pass 
+
+##############################################
+# >>>>>>>>>>> MAIN PROCESSES <<<<<<<<<<<<<<< #
+##############################################
 
 def peerProcess(Id):
     print(Id)
@@ -85,6 +165,12 @@ def peerProcess(Id):
     numPieces = math.ceil(fileSize / pieceSize)
     lastPieceSize = fileSize - (numPieces - 1) * pieceSize
 
+    with open("PeerInfo.cfg", "r") as f:
+        totalPeers = sum(1 for line in f if line.strip())
+
+    init_state(Id, numPieces, pieceSize, fileSize, fileName, hasFile,
+        numPreferredNeighbors, unchokingInterval, optimisticUnchokingInterval, totalPeers)
+
     # bitfield as an int: bit (numPieces-1-i) is piece i, so piece 0 is the
     # highest bit. bitFieldCreator shifts it so spare bits end up at the end.
     if hasFile:
@@ -130,6 +216,8 @@ def peerProcess(Id):
                 # keep a reference so the socket is never garbage collected
                 peerSockets[neighborId] = clientSocket
 
+                log("Peer " + str(Id) + " makes a connection to Peer " + str(neighborId) + ".")
+
                 threading.Thread(target=handle_connection,
                                  args=(clientSocket, neighborId, bitfield, numPieces),
                                  daemon=True).start()
@@ -146,12 +234,17 @@ def peerProcess(Id):
                          args=(serverSocket, fullHandshake, bitfield, numPieces),
                          daemon=True).start()
 
+    #TODO add neighbor timing and omptimistic unchoking here
+
 # keep the process alive; sleeping (not blocking in accept) lets Ctrl+C work
     try:
         while True:
             time.sleep(1)
 
-            #TODO preferred neighbor timer, optimistic unchoke timer, termination check
+            if all_done():
+                time.sleep(2)  # let the last 'have' messages flush out
+                print("all peers have the complete file, shutting down")
+                break
     
     except KeyboardInterrupt:
         print("shutting down")
@@ -180,6 +273,8 @@ def handle_peers(connectionSocket, fullHandshake, bitfield, numPieces):
 
         peerSockets[neighborId] = connectionSocket
 
+        log("Peer " + str(S.myId) + " is connected from Peer " + str(neighborId) + ".")
+
     except OSError as e:
         print("server side: handshake failed", e)  # DEBUGGING
         connectionSocket.close()
@@ -189,12 +284,21 @@ def handle_peers(connectionSocket, fullHandshake, bitfield, numPieces):
 
 def handle_connection(sock, neighborId, bitfield, numPieces):
     try:
-        # first message after the handshake
-        sock.sendall(bitFieldCreator(bitfield, numPieces))
+        with S.lock:
+            S.neighborBitfield[neighborId] = 0
+            S.neighborInterested[neighborId] = False
+            S.iAmInterested[neighborId] = None
+            S.chokedByThem[neighborId] = True
+            S.iChoke[neighborId] = True
+            S.requested[neighborId] = None
+            S.bytesFrom[neighborId] = 0
+            S.sendLocks[neighborId] = threading.Lock()
+            sock.sendall(bitFieldCreator(S.bitfield, S.numPieces))
 
         while True:
             msgType, payload = read_message(sock)
 
+            # these will all need to use with s.lock in the future
             match msgType:
                 case 0:  # choke
                     print("got choke from", neighborId)  # TODO
@@ -226,6 +330,16 @@ def handle_connection(sock, neighborId, bitfield, numPieces):
     except OSError as e:
         # ConnectionError is a subclass of OSError, so a closed neighbor lands here
         print("neighbor", neighborId, "disconnected:", e)  # DEBUGGING
+
+###################################################
+# >>>>>>>>>>>> PROTOCOL STUFF <<<<<<<<<<<<<<<<<<< #
+###################################################
+
+#TODO write the functions of things needed in the above cases
+
+def all_done():
+    with S.lock:
+        return S.bitfield == S.fullMask and len(S.completeNeighbors) >= S.totalPeers - 1
 
 ###################################################################
 #    >>>>>>>>>>>>>>>>>>   HELPERS BELOW    <<<<<<<<<<<<<<<<<<<    #
